@@ -1,6 +1,6 @@
 # kizuna.ranma
 
-A plugin for [ranma](https://github.com/masshirodev/ranma), the terminal tiling window manager: kizuna's directory of running AI agents as pane badges, a bar module and a picker to focus or message one.
+A plugin for [ranma](https://github.com/masshirodev/ranma), the terminal tiling window manager: kizuna's directory of running AI agents as pane badges, a bar module and a picker to focus or message one, and a badge for the mail an agent has not read yet.
 
 ## Install
 
@@ -36,6 +36,12 @@ and:
     on you (a permission prompt), ◇ no state;
     "pro2 +2" for a lead of two workers, "pro⤷max" for a worker that
     a max agent launched;
+  - marks a pane whose agent has mail it has not read yet with a second
+    badge, ✉ "2 unread"; ✉! "2 blocked" in the urgent colour when the
+    agent is also waiting on you, since no mail reaches it until you
+    answer; and for a few seconds after a hook hands mail over (which
+    the agent sees and you do not), ✉ "from pro2" names the sender.
+    It only reads: nothing is ever typed into an agent's pane;
   - the `kizuna` bar module counts the agents, the idle ones and the ones
     waiting on you, and a click opens the picker (put it on the bar with
     ranma.bar { right = { "kizuna", ... } });
@@ -49,8 +55,11 @@ To bind a key: ranma.bind("u", function() ranma.emit("kizuna_open") end,
 With agents.ranma's badges on, busy and idle are left to it (its ● and ?)
 and this badge keeps to who the agent is, plus ? for waiting, a state
 agents.ranma does not know (kizuna.badge_state). The two badges sit side by
-side, one per plugin. A pane number kizuna reports from another ranma
-server is not badged here. Without a `kizuna` binary the plugin says so
+side, one per plugin. The mail badge is a third, owned by "kizuna.mail",
+so it never hides who the agent is. The sender in the notice comes from
+the `delivered` field of `kizuna peers --json`; a kizuna without it gives
+"mail read" when the unread count drops instead. A pane number kizuna
+reports from another ranma server is not badged here. Without a `kizuna` binary the plugin says so
 once and stays quiet.
 
 ranma's plugin API: https://github.com/masshirodev/ranma/blob/main/doc/CONFIG.md ("Pane
@@ -58,6 +67,20 @@ handles", "Pickers and prompts", "Timers and processes", "The bar").
 ```
 
 It complements [agents.ranma](https://github.com/masshirodev/agents.ranma), which watches what an agent prints in its pane. This one shows who the agent is in kizuna's directory: its profile, its lead and its workers. Use either or both. With both, agents.ranma's badge says busy or idle and this one's says who.
+
+## Mail
+
+kizuna's mail reaches a Claude Code agent through hooks, as context only the agent sees, so nothing on screen used to say that a message had arrived or was still waiting. The plugin shows it on the agent's pane, in a badge of its own (owner `kizuna.mail`) beside the one that says who the agent is:
+
+| Badge | When |
+| --- | --- |
+| `✉ 2 unread` | The agent has mail it has not been handed yet. Gone once it is. |
+| `✉! 2 blocked`, urgent | The agent has unread mail and is waiting on you (a permission prompt or a question): no hook runs until you answer, so the mail waits too. |
+| `✉ from pro2` | For `kizuna.mail_notice` seconds after a hook (or the mod, or `kizuna inbox`) handed mail over: who it was from. |
+
+The sender comes from the `delivered` field of `kizuna peers --json` ([kizuna#69](https://github.com/masshirodev/kizuna/pull/69)). With a kizuna that does not report it, the notice says `✉ mail read` when the unread count drops. A delivery that happened before ranma started, or before the plugin first saw the agent, is not announced.
+
+It only reads. Nothing is ever typed into an agent's pane: waking an idle agent is kizuna's own business (its idle nudge), and a keystroke landing in a permission dialog would answer it.
 
 ## Commands and binds
 
@@ -85,7 +108,13 @@ In ranma's settings panel under `kizuna`, or with hako's `opts` (`{ "masshirodev
 | `kizuna.poll` | `5` | Seconds between two looks at the agents. |
 | `kizuna.badges` | `true` | Mark each agent's pane with its profile, its state and who launched it. |
 | `kizuna.badge_state` | `"auto"` | Busy, idle or waiting in the badge's glyph: `auto` leaves busy and idle to agents.ranma when its badges are on; `always`; `never`. |
+| `kizuna.mail` | `true` | The mail badge: unread mail, louder when the agent is waiting on you, and the delivery notice. |
+| `kizuna.mail_notice` | `8` | Seconds the pane says who mail was from after its agent was handed it; `0` for never. |
 | `kizuna.command` | `"kizuna"` | The kizuna binary (`ai` is the same program under its older name). |
+
+## Tests
+
+`tests/e2e.sh` starts a private, headless ranma (its own runtime, state and config directories, its own tmux server) with a fake `kizuna` that prints a file, and checks the badges on screen. It never touches a real session or a real agent. CI runs it against the latest ranma release. Needs ranma and tmux.
 
 ## License
 

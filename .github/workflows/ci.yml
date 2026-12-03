@@ -3,6 +3,7 @@
 # but packadd this checkout, and fails if it does not load. A failing plugin is
 # only a toast in a real config (ranma's CONFIG.md, "A failing plugin is
 # dropped whole"), so init.lua turns packadd's error into a failed check.
+# Then tests/e2e.sh drives it in a private, headless ranma with a fake kizuna.
 name: ci
 
 on:
@@ -34,3 +35,7 @@ jobs:
           ranma --version
           XDG_RUNTIME_DIR="$RUNNER_TEMP/rt" XDG_STATE_HOME="$RUNNER_TEMP/state" \
             RANMA_CONFIG_DIR="$cfg" RANMA_NO_UPDATE_CHECK=1 ranma --check-config
+      - name: End to end
+        run: |
+          command -v tmux >/dev/null || { sudo apt-get update -q && sudo apt-get install -yq tmux; }
+          tests/e2e.sh

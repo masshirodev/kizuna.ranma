@@ -7,6 +7,12 @@
 --     on you (a permission prompt), ◇ no state;
 --     "pro2 +2" for a lead of two workers, "pro⤷max" for a worker that
 --     a max agent launched;
+--   - marks a pane whose agent has mail it has not read yet with a second
+--     badge, ✉ "2 unread"; ✉! "2 blocked" in the urgent colour when the
+--     agent is also waiting on you, since no mail reaches it until you
+--     answer; and for a few seconds after a hook hands mail over (which
+--     the agent sees and you do not), ✉ "from pro2" names the sender.
+--     It only reads: nothing is ever typed into an agent's pane;
 --   - the `kizuna` bar module counts the agents, the idle ones and the ones
 --     waiting on you, and a click opens the picker (put it on the bar with
 --     ranma.bar { right = { "kizuna", ... } });
@@ -20,8 +26,11 @@
 -- With agents.ranma's badges on, busy and idle are left to it (its ● and ?)
 -- and this badge keeps to who the agent is, plus ? for waiting, a state
 -- agents.ranma does not know (kizuna.badge_state). The two badges sit side by
--- side, one per plugin. A pane number kizuna reports from another ranma
--- server is not badged here. Without a `kizuna` binary the plugin says so
+-- side, one per plugin. The mail badge is a third, owned by "kizuna.mail",
+-- so it never hides who the agent is. The sender in the notice comes from
+-- the `delivered` field of `kizuna peers --json`; a kizuna without it gives
+-- "mail read" when the unread count drops instead. A pane number kizuna
+-- reports from another ranma server is not badged here. Without a `kizuna` binary the plugin says so
 -- once and stays quiet.
 --
 -- ranma's plugin API: https://github.com/masshirodev/ranma/blob/main/doc/CONFIG.md ("Pane
@@ -40,12 +49,24 @@ ranma.option("kizuna.badge_state", {
   name = "State in the badge",
   desc = "Busy, idle or waiting in the badge's glyph: auto leaves busy and idle to agents.ranma when its badges are on.",
 })
+ranma.option("kizuna.mail", {
+  type = "bool", default = true,
+  name = "Mail badge", desc = "Mark a pane whose agent has unread kizuna mail, louder when the agent is waiting on you.",
+})
+ranma.option("kizuna.mail_notice", {
+  type = "int", min = 0, max = 60, default = 8, slider = false,
+  name = "Delivery notice",
+  desc = "Seconds the pane says who mail was from after its agent was handed it (0: never).",
+})
 ranma.option("kizuna.command", {
   type = "string", default = "kizuna",
   name = "Command", desc = "The kizuna binary (ai is the same program under its older name).",
 })
 
 local OWNER = "kizuna"
+-- Mail has a badge of its own, so it never takes the place of who the agent
+-- is, and each comes and goes on its own.
+local MAIL = "kizuna.mail"
 -- What a picker row holds for label and detail together: ranma's picker is
 -- 72 cells wide, less its border, padding and the gap between the two.
 local PICKER = 64
@@ -59,6 +80,12 @@ local state = {
   error = nil,     -- the last error said, so it is said once
 }
 local badged = {}  -- pane id -> true, what this plugin has marked
+local mailed = {}  -- pane id -> the mail badge set there, "glyph|word|role"
+-- id -> { at, unread }: what the last look saw of an agent's mail, to tell a
+-- new delivery from one already shown. nil until the agent's first look, so
+-- mail read before ranma started is not announced as news.
+local mail_seen = {}
+local notices = {} -- id -> { word, till }: a delivery shown for a while
 local verdicts = {} -- "id:pid" -> whether the agent's pane is in this server
 local timer = nil
 
@@ -216,6 +243,78 @@ local function badge_all()
   badged = now
 end
 
+-- The sender's profile, in the badge's 12 characters: an instance is
+-- "<profile>/<run>" or its profile alone, and anything with a space in it is
+-- kizuna's "a shell outside any agent".
+local function from_word(from)
+  if type(from) ~= "string" or from == "" then return "mail read" end
+  if from:find("%s") then return "from a shell" end
+  return fit("from " .. (from:match("^([^/]+)/") or from), 12)
+end
+
+-- A delivery is news when `delivered.at` moved since the last look. Without
+-- that field (a kizuna older than it), a drop in the unread count is the
+-- only sign, and it says nothing of the sender.
+local function note_deliveries()
+  local secs = ranma.get("kizuna.mail_notice")
+  local now, live = os.time(), {}
+  for _, peer in ipairs(state.peers) do
+    live[peer.id] = true
+    local at = type(peer.delivered) == "table" and peer.delivered.at or nil
+    local unread = tonumber(peer.unread) or 0
+    local seen = mail_seen[peer.id]
+    if seen and secs > 0 then
+      if at and at ~= seen.at then
+        notices[peer.id] = { word = from_word(peer.delivered.from), till = now + secs }
+      elseif not at and unread < seen.unread then
+        notices[peer.id] = { word = "mail read", till = now + secs }
+      end
+    end
+    mail_seen[peer.id] = { at = at, unread = unread }
+  end
+  for id in pairs(mail_seen) do
+    if not live[id] then mail_seen[id], notices[id] = nil, nil end
+  end
+end
+
+-- What the mail badge says for one agent, or nil for none. Unread mail
+-- outranks the notice: it is what still needs something to happen.
+local function mail_badge(peer, now)
+  local unread = tonumber(peer.unread) or 0
+  if unread > 0 then
+    if peer.state == "waiting" then return "✉!", unread .. " blocked", "urgent" end
+    return "✉", unread .. " unread", "accent"
+  end
+  local n = notices[peer.id]
+  if n and n.till > now then return "✉", n.word, "normal" end
+  return nil
+end
+
+local function mail_all()
+  local now, set = os.time(), {}
+  if ranma.get("kizuna.mail") then
+    for _, peer in ipairs(state.peers) do
+      local g, w, role = mail_badge(peer, now)
+      local p = g and pane_of(peer)
+      if p then
+        local key = g .. "|" .. w .. "|" .. role
+        -- Only a change is sent: this runs every second while a notice is up.
+        if mailed[p.id] == key or pcall(p.badge, p, MAIL, g, w, role) then set[p.id] = key end
+      end
+    end
+  end
+  for id in pairs(mailed) do
+    if not set[id] then
+      local p = ranma.pane(id)
+      if p then pcall(p.badge, p, MAIL) end
+    end
+  end
+  mailed = set
+  for id, n in pairs(notices) do
+    if n.till <= now then notices[id] = nil end
+  end
+end
+
 local function update(peers)
   state.peers, state.by_id, state.loaded = {}, {}, true
   for _, peer in ipairs(peers) do
@@ -224,7 +323,9 @@ local function update(peers)
       state.by_id[peer.id] = peer
     end
   end
+  note_deliveries()
   badge_all()
+  mail_all()
 end
 
 local function stop()
@@ -232,6 +333,7 @@ local function stop()
   timer = nil
   state.peers, state.by_id = {}, {}
   badge_all()
+  mail_all()
 end
 
 local function poll()
@@ -340,6 +442,8 @@ local function open()
     end
     local detail = { peer.state or (peer.headless and "headless") or "—" }
     detail[#detail + 1] = role_of(peer)
+    local unread = tonumber(peer.unread) or 0
+    detail[#detail + 1] = unread > 0 and (unread .. " unread") or nil
     detail[#detail + 1] = not pane_of(peer) and "no pane here" or nil
     local text = table.concat(detail, "  ")
     local label = (peer.profile or peer.provider or "?") .. " · " .. where
@@ -391,6 +495,10 @@ ranma.on("user:kizuna_open", function() open() end)
 -- The badges follow a change in the panel at once, not at the next look.
 ranma.on("option_change", function(e)
   if e.key == "kizuna.badges" or e.key == "kizuna.badge_state" or e.key == "agents.badges" then badge_all() end
+  if e.key == "kizuna.mail" or e.key == "kizuna.mail_notice" then
+    if e.key == "kizuna.mail_notice" and ranma.get("kizuna.mail_notice") == 0 then notices = {} end
+    mail_all()
+  end
 end)
 
 -- A tick a second that looks when kizuna.poll has passed: the option is read
@@ -401,5 +509,7 @@ timer = ranma.every(1000, function()
     last = os.time()
     poll()
   end
+  -- A notice ends on time, not at the next look: no process, only badges.
+  if next(notices) then mail_all() end
 end)
 ranma.defer(0, function() last = os.time(); poll() end)
