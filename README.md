@@ -68,6 +68,15 @@ handles", "Pickers and prompts", "Timers and processes", "The bar").
 
 It complements [agents.ranma](https://github.com/masshirodev/agents.ranma), which watches what an agent prints in its pane. This one shows who the agent is in kizuna's directory: its profile, its lead and its workers. Use either or both. With both, agents.ranma's badge says busy or idle and this one's says who.
 
+## Where the badges go
+
+The badges' owners are `kizuna` (who the agent is) and `kizuna.mail` (its
+unread mail). ranma shows them with every other plugin's badge, wherever
+`ranma.titlebar` lists `badges`. To put one somewhere of its own, name it:
+`ranma.titlebar { left = { "title", "badge:kizuna" }, right = { "badge:kizuna.mail", "badges" } }`.
+That needs a ranma with `ranma.has("badge_owner")`; on an older one the badges
+stay with the others.
+
 ## Mail
 
 kizuna's mail reaches a Claude Code agent through hooks, as context only the agent sees, so nothing on screen used to say that a message had arrived or was still waiting. The plugin shows it on the agent's pane, in a badge of its own (owner `kizuna.mail`) beside the one that says who the agent is:

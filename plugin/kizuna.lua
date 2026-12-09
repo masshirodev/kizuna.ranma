@@ -67,6 +67,12 @@ local OWNER = "kizuna"
 -- Mail has a badge of its own, so it never takes the place of who the agent
 -- is, and each comes and goes on its own.
 local MAIL = "kizuna.mail"
+-- Declared, so a title row can place these badges by name (badge:kizuna,
+-- badge:kizuna.mail); a ranma without it shows them at `badges` as ever.
+if ranma.has and ranma.has("badge_owner") then
+  ranma.badge_owner(OWNER)
+  ranma.badge_owner(MAIL)
+end
 -- What a picker row holds for label and detail together: ranma's picker is
 -- 72 cells wide, less its border, padding and the gap between the two.
 local PICKER = 64
