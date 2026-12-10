@@ -81,7 +81,9 @@ peers() { printf '%s\n' "$1" > "$WORK/peers.json.new"; mv "$WORK/peers.json.new"
 cat > "$WORK/bin/kizuna" <<SH
 #!/bin/sh
 [ "\$1" = peers ] && exec cat "$WORK/peers.json"
-echo "the fake kizuna only answers peers" >&2
+if [ "\$1" = search ]; then printf '%s\\n' "\$@" > "$WORK/search.args"; exec cat "$WORK/search.json"; fi
+if [ "\$2" = resume ]; then echo "RESUMED \$3 in \$(basename "\$(pwd)")"; exec sleep 60; fi
+echo "the fake kizuna answers peers, search and resume" >&2
 exit 2
 SH
 chmod +x "$WORK/bin/kizuna"
@@ -134,5 +136,57 @@ screen_has "1 unread" "unread mail from an older kizuna"
 peers "[{$P2,\"state\":\"busy\"}]"
 screen_has "mail read" "the fallback notice"
 ok "without delivered, a drained inbox still shows"
+
+# Past sessions: :kizuna-search asks kizuna search, lists the hits, and
+# resumes one in a new pane in its folder, or focuses the agent running it.
+mkdir -p "$WORK/proj"
+cat > "$WORK/search.json" <<JSON
+{"query":"caret","read_as":"caret","searched":3,"total":3,"hits":[
+ {"profile":"pro2","provider":"claude","id":"s-old","title":"Caret in text fields","folder":"$WORK/proj",
+  "updated":"2026-12-09T21:56:48-04:00","matches":4,"snippet":"the [caret] moves","resume":"$WORK/bin/kizuna pro2 resume s-old"},
+ {"profile":"max","provider":"claude","id":"s-live","title":"Live one","folder":"$WORK",
+  "updated":"2026-12-08T10:00:00-04:00","matches":1,"snippet":"[caret] here too","resume":"$WORK/bin/kizuna max resume s-live"}
+]}
+JSON
+peers "[{$P2,\"state\":\"idle\",\"session\":\"s-live\"}]"
+sleep 3
+T send-keys -t s C-b ':'
+sleep 0.5
+T send-keys -t s -l 'kizuna-search -caret'
+T send-keys -t s Enter
+screen_has "Caret in text fields" "the search's hits"
+screen_has "running" "a hit an agent is running"
+grep -qx -- '--' "$WORK/search.args" && grep -qx -- '-caret' "$WORK/search.args" \
+  || fail "the query did not go after --: $(tr '\n' ' ' < "$WORK/search.args")"
+grep -qx -- '--limit' "$WORK/search.args" || fail "no --limit: $(tr '\n' ' ' < "$WORK/search.args")"
+grep -qx -- '--repo' "$WORK/search.args" && fail "--repo without kizuna.search_here"
+ok "a search lists the hits, the query after --"
+
+# The live one (second row) offers its agent's pane, not a second copy.
+T send-keys -t s Down Enter
+screen_has "focus it: it is running" "the running session's actions"
+T send-keys -t s Escape
+screen_lacks "focus it: it is running" "the actions picker closing" 8
+ok "a running session is focused, not resumed twice"
+
+T send-keys -t s C-b ':'
+sleep 0.5
+T send-keys -t s -l 'kizuna-search caret'
+T send-keys -t s Enter
+screen_has "Caret in text fields" "the hits again"
+T send-keys -t s Enter
+screen_has "resume it in a new pane" "the old session's actions"
+T send-keys -t s Enter
+screen_has "RESUMED s-old in proj" "the resumed session, in its folder"
+ok "a past session resumes in a new pane, in its folder"
+
+# Nothing found says so, naming the words.
+echo '{"query":"zzz","read_as":"zzz","searched":3,"total":3,"hits":[]}' > "$WORK/search.json"
+T send-keys -t s C-b ':'
+sleep 0.5
+T send-keys -t s -l 'kizuna-search zzz'
+T send-keys -t s Enter
+screen_has 'nothing said "zzz"' "an empty search"
+ok "an empty search says so"
 
 echo all passed

@@ -24,7 +24,7 @@ ranma.bar { right = { "kizuna", "clock" } }
 
 Add the module to the bar only once the plugin is installed: a bar that names a module no installed plugin declares makes every config reload fail.
 
-Needs: [kizuna](https://github.com/masshirodev/kizuna) (`kizuna peers`, `kizuna send`). Without it the plugin says so once and stays quiet.
+Needs: [kizuna](https://github.com/masshirodev/kizuna) (`kizuna peers`, `kizuna send`, and `kizuna search --json` for the search). Without it the plugin says so once and stays quiet.
 
 ## What it does
 
@@ -48,9 +48,16 @@ and:
   - the picker (`:kizuna` in the palette, or a click on the module) lists
     every agent; pick one to focus its pane, message it (kizuna send, the
     text typed in a prompt), message its lead instead when it is a worker,
-    or copy its id. `:kizuna-send <id>` messages one directly.
+    or copy its id. `:kizuna-send <id>` messages one directly;
+  - past sessions, searched by what was said in them (`:kizuna-search
+    [words]`, or "search past sessions…" at the end of the picker): kizuna
+    search reads every account's conversations, and the hits list title,
+    folder, profile and when. Pick one to resume it in a new pane in its
+    folder, or, when an agent runs it now, to focus that agent's pane
+    instead of opening a second copy; or copy what matched, its id or its
+    resume command. kizuna.search_here keeps to the focused pane's repo.
 To bind a key: ranma.bind("u", function() ranma.emit("kizuna_open") end,
-{ desc = "kizuna", exit = true }).
+{ desc = "kizuna", exit = true }), and "kizuna_search" for the search.
 
 With agents.ranma's badges on, busy and idle are left to it (its ● and ?)
 and this badge keeps to who the agent is, plus ? for waiting, a state
@@ -98,7 +105,9 @@ It only reads. Nothing is ever typed into an agent's pane: waking an idle agent 
 | `:kizuna` | The picker over every agent: focus its pane, message it, message its lead, copy its id. |
 | `:kizuna-send <id>` | Message one agent; completes the ids. A worker whose lead runs is refused: message the lead, or send from `:kizuna` with `--worker`. |
 | click on the module | The picker. |
+| `:kizuna-search [words]` | Search past sessions by what was said in them (`kizuna search`); without words it asks for them. Pick a hit to resume it in a new pane in its folder, focus the agent already running it, or copy what matched, its id or its resume command. Also the last row of `:kizuna`. |
 | `user:kizuna_open` | The event that opens the picker, for a bind of your own. |
+| `user:kizuna_search` | The event that opens the search prompt. |
 
 It binds no key. To give it one, in `init.lua`:
 
@@ -119,6 +128,8 @@ In ranma's settings panel under `kizuna`, or with hako's `opts` (`{ "masshirodev
 | `kizuna.badge_state` | `"auto"` | Busy, idle or waiting in the badge's glyph: `auto` leaves busy and idle to agents.ranma when its badges are on; `always`; `never`. |
 | `kizuna.mail` | `true` | The mail badge: unread mail, louder when the agent is waiting on you, and the delivery notice. |
 | `kizuna.mail_notice` | `8` | Seconds the pane says who mail was from after its agent was handed it; `0` for never. |
+| `kizuna.search_limit` | `40` | The most past sessions `:kizuna-search` lists, best first. |
+| `kizuna.search_here` | `false` | Search only the sessions started in the focused pane's repository (`kizuna search --repo`). |
 | `kizuna.command` | `"kizuna"` | The kizuna binary (`ai` is the same program under its older name). |
 
 ## Tests
