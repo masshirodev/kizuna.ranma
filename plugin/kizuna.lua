@@ -20,6 +20,13 @@
 --     every agent; pick one to focus its pane, message it (kizuna send, the
 --     text typed in a prompt), message its lead instead when it is a worker,
 --     or copy its id. `:kizuna-send <id>` messages one directly;
+--   - the open sessions, searched the same way (`:kizuna-find [words]`, or
+--     "find an open session…" in the picker): only the agents running now,
+--     matched by what was said in them or by title, repository and branch.
+--     Each match shows how many turns matched and where its pane is, the
+--     likeliest first, and enter goes straight to that pane. No words lists
+--     every open session. For the agent whose fullscreen screen keeps no
+--     scrollback to search;
 --   - past sessions, searched by what was said in them (`:kizuna-search
 --     [words]`, or "search past sessions…" at the end of the picker): kizuna
 --     search reads every account's conversations, and the hits list title,
@@ -28,7 +35,8 @@
 --     instead of opening a second copy; or copy what matched, its id or its
 --     resume command. kizuna.search_here keeps to the focused pane's repo.
 -- To bind a key: ranma.bind("u", function() ranma.emit("kizuna_open") end,
--- { desc = "kizuna", exit = true }), and "kizuna_search" for the search.
+-- { desc = "kizuna", exit = true }), "kizuna_find" for the open sessions and
+-- "kizuna_search" for the past ones.
 --
 -- With agents.ranma's badges on, busy and idle are left to it (its ● and ?)
 -- and this badge keeps to who the agent is, plus ? for waiting, a state
@@ -111,6 +119,7 @@ local notices = {} -- id -> { word, till }: a delivery shown for a while
 local verdicts = {} -- "id:pid" -> whether the agent's pane is in this server
 local timer = nil
 local ask_search -- the search prompt, defined with the search below
+local ask_find   -- the same over the open sessions
 
 -- The first line of a tool's complaint.
 local function first_line(s)
@@ -544,21 +553,17 @@ local function show_hits(query, answer)
 end
 
 local searching = false
-local function search(query)
-  query = tostring(query or ""):gsub("^%s+", ""):gsub("%s+$", "")
-  if query == "" then return end
-  if state.missing then return ranma.notify("kizuna is not installed here") end
-  if searching then return ranma.notify("kizuna search: still looking") end
-  local cmd = ranma.get("kizuna.command")
-  local argv = { cmd, "search", "--json", "--limit", tostring(ranma.get("kizuna.search_limit")) }
-  if ranma.get("kizuna.search_here") then
-    local p = ranma.pane()
-    local dir = p and p:cwd()
-    if dir and dir ~= "" then
-      argv[#argv + 1] = "--repo"
-      argv[#argv + 1] = dir
-    end
+
+-- Runs `kizuna search --json` with these flags and hands over its answer, or
+-- nil and what went wrong. One at a time: false when one is already running.
+local function run_search(query, flags, done)
+  if searching then
+    ranma.notify("kizuna search: still looking")
+    return false
   end
+  local cmd = ranma.get("kizuna.command")
+  local argv = { cmd, "search", "--json" }
+  for _, flag in ipairs(flags) do argv[#argv + 1] = flag end
   -- After "--", a query that starts with "-" is words, not a flag.
   argv[#argv + 1] = "--"
   argv[#argv + 1] = query
@@ -567,19 +572,42 @@ local function search(query)
   ranma.spawn(argv, { timeout = 60, on_exit = function(r)
     searching = false
     if r.error and r.error:match("could not run") then
-      return ranma.toast("kizuna.ranma: no `" .. cmd .. "` here to search with")
+      return done(nil, "no `" .. cmd .. "` here to search with")
     end
     if r.code ~= 0 then
-      return ranma.toast("kizuna search: " .. first_line(r.error or (r.stderr ~= "" and r.stderr) or ("exit " .. tostring(r.code)))
-        .. " (a kizuna with `search --json` is needed)", { urgent = true })
+      return done(nil, first_line(r.error or (r.stderr ~= "" and r.stderr) or ("exit " .. tostring(r.code)))
+        .. " (a kizuna with `search --json` is needed)")
     end
     local ok, answer = pcall(ranma.json.decode, r.stdout or "")
     if not ok or type(answer) ~= "table" then
-      return ranma.toast("kizuna search: not the JSON it should print (a kizuna with `search --json` is needed)",
-        { urgent = true })
+      return done(nil, "not the JSON it should print (a kizuna with `search --json` is needed)")
     end
-    show_hits(query, answer)
+    done(answer)
   end })
+  return true
+end
+
+local function trim(s)
+  return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function search(query)
+  query = trim(query)
+  if query == "" then return end
+  if state.missing then return ranma.notify("kizuna is not installed here") end
+  local flags = { "--limit", tostring(ranma.get("kizuna.search_limit")) }
+  if ranma.get("kizuna.search_here") then
+    local p = ranma.pane()
+    local dir = p and p:cwd()
+    if dir and dir ~= "" then
+      flags[#flags + 1] = "--repo"
+      flags[#flags + 1] = dir
+    end
+  end
+  run_search(query, flags, function(answer, err)
+    if err then return ranma.toast("kizuna search: " .. err, { urgent = true }) end
+    show_hits(query, answer)
+  end)
 end
 
 ask_search = function()
@@ -587,6 +615,111 @@ ask_search = function()
     title = "search past sessions" .. (ranma.get("kizuna.search_here") and " (this repo)" or ""),
     on_submit = search,
   }
+end
+
+-- The open sessions: the same search, kept to the agents running now, and a
+-- pick goes to the pane at once.
+
+-- kizuna search cannot be told which sessions to look in, so it is asked for
+-- every hit and the open ones are kept here. A lower limit would drop an open
+-- session that has sat quiet behind newer past ones.
+local EVERY_HIT = "100000"
+
+local function session_key(profile, id)
+  return tostring(profile) .. "\0" .. tostring(id)
+end
+
+-- Whether every word typed is in what names the agent: its title, repository,
+-- branch, folder or profile. Lower case is ASCII's, as Lua has it.
+local function named(peer, query)
+  local text = table.concat({ peer.title or "", peer.name or "", peer.repo or "", peer.branch or "",
+    peer.folder or "", peer.profile or "" }, "\n"):lower()
+  local any = false
+  for w in query:lower():gsub('[*"]', " "):gmatch("%S+") do
+    any = true
+    if not text:find(w, 1, true) then return false end
+  end
+  return any
+end
+
+-- Where its pane is, "ws 3:code", with the session when there are several.
+local function place(peer)
+  local p = pane_of(peer)
+  if not p then return tonumber(peer.pane) and "another ranma" or "no pane" end
+  if p.focused then return "here" end
+  local ws = p.workspace == 0 and "scratchpad" or ("ws " .. p.workspace)
+  if p.workspace_name and p.workspace_name ~= "" then ws = ws .. ":" .. fit(p.workspace_name, 12) end
+  return #ranma.state().sessions > 1 and (p.session .. " " .. ws) or ws
+end
+
+local function go(peer)
+  local p = pane_of(peer)
+  if p then return p:focus() end
+  ranma.notify(state.by_id[peer.id] and (peer.id .. " has no pane in this ranma") or (peer.id .. " has ended"))
+end
+
+-- hits: session_key -> its hit, or nil when only names were looked at. With
+-- no query, every agent is listed.
+local function show_open(query, hits)
+  local found = {}
+  for i, peer in ipairs(state.peers) do
+    local hit = peer.session and hits and hits[session_key(peer.profile, peer.session)]
+    local by_name = query ~= "" and named(peer, query)
+    if query == "" or hit or by_name then
+      found[#found + 1] = { peer = peer, hit = hit, by_name = by_name, i = i,
+                            matches = hit and tonumber(hit.matches) or 0 }
+    end
+  end
+  if #found == 0 then
+    return ranma.notify(query == "" and "kizuna: no agents running"
+      or ("kizuna: no open session said \"" .. query .. "\" (:kizuna-search looks in past ones)"))
+  end
+  -- Named so first, then the one that says it most.
+  table.sort(found, function(a, b)
+    if a.by_name ~= b.by_name then return a.by_name end
+    if a.matches ~= b.matches then return a.matches > b.matches end
+    return a.i < b.i
+  end)
+  local items = {}
+  for _, f in ipairs(found) do
+    local peer = f.peer
+    local detail = (f.matches > 0 and (f.matches .. "×  ") or "") .. (peer.state or "—") .. "  " .. place(peer)
+    local title = peer.title and peer.title ~= "" and peer.title or peer.id
+    local more = f.hit and type(f.hit.snippet) == "string" and f.hit.snippet:gsub("%s+", " ") or nil
+    if not more or more == "" then
+      more = (peer.repo or home_short(peer.folder)) .. (peer.branch and (" (" .. peer.branch .. ")") or "")
+    end
+    items[#items + 1] = { label = fit(title .. " · " .. more, PICKER - width(detail)), detail = detail, peer = peer }
+  end
+  ranma.picker {
+    title = fit("open sessions" .. (query ~= "" and (" · " .. query) or "") .. " · " .. #items
+      .. (query ~= "" and (" of " .. #state.peers) or ""), PICKER),
+    items = items,
+    on_select = function(item) go(item.peer) end,
+  }
+end
+
+local function find(query)
+  query = trim(query)
+  if state.missing then return ranma.notify("kizuna is not installed here") end
+  if not state.loaded then
+    poll()
+    return ranma.notify("kizuna: still looking for agents")
+  end
+  if query == "" or #state.peers == 0 then return show_open("") end
+  run_search(query, { "--limit", EVERY_HIT }, function(answer, err)
+    -- Names need no search, so they are still looked at when it fails.
+    if err then ranma.toast("kizuna search: " .. err .. "; only names were searched", { urgent = true }) end
+    local hits = {}
+    for _, hit in ipairs(answer and type(answer.hits) == "table" and answer.hits or {}) do
+      if type(hit) == "table" then hits[session_key(hit.profile, hit.id)] = hit end
+    end
+    show_open(query, hits)
+  end)
+end
+
+ask_find = function()
+  ranma.input { title = "find an open session (empty: all of them)", on_submit = find }
 end
 
 local function open()
@@ -615,6 +748,9 @@ local function open()
       .. (peer.title and (" · " .. peer.title) or "")
     items[#items + 1] = { label = fit(label, PICKER - width(text)), detail = text, peer = peer }
   end
+  if #state.peers > 0 then
+    items[#items + 1] = { label = "find an open session…", detail = "by what was said", find = true }
+  end
   items[#items + 1] = { label = "search past sessions…", detail = "kizuna search", search = true }
   local n, idle = counts()
   ranma.picker {
@@ -622,6 +758,7 @@ local function open()
       or ("kizuna · " .. n .. (n == 1 and " agent" or " agents") .. ", " .. idle .. " idle"),
     items = items,
     on_select = function(item)
+      if item.find then return ask_find() end
       if item.search then return ask_search() end
       actions(item.peer)
     end,
@@ -664,7 +801,12 @@ ranma.command("kizuna-search", function(words)
   if words and words:match("%S") then return search(words) end
   ask_search()
 end, { desc = "search kizuna's past sessions by what was said in them", args = "[words]" })
+ranma.command("kizuna-find", function(words)
+  if words and words:match("%S") then return find(words) end
+  ask_find()
+end, { desc = "find an open session by what was said in it, and go to its pane", args = "[words]" })
 ranma.on("user:kizuna_open", function() open() end)
+ranma.on("user:kizuna_find", function() ask_find() end)
 ranma.on("user:kizuna_search", function() ask_search() end)
 
 -- The badges follow a change in the panel at once, not at the next look.

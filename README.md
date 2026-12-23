@@ -49,6 +49,13 @@ and:
     every agent; pick one to focus its pane, message it (kizuna send, the
     text typed in a prompt), message its lead instead when it is a worker,
     or copy its id. `:kizuna-send <id>` messages one directly;
+  - the open sessions, searched the same way (`:kizuna-find [words]`, or
+    "find an open session…" in the picker): only the agents running now,
+    matched by what was said in them or by title, repository and branch.
+    Each match shows how many turns matched and where its pane is, the
+    likeliest first, and enter goes straight to that pane. No words lists
+    every open session. For the agent whose fullscreen screen keeps no
+    scrollback to search;
   - past sessions, searched by what was said in them (`:kizuna-search
     [words]`, or "search past sessions…" at the end of the picker): kizuna
     search reads every account's conversations, and the hits list title,
@@ -57,7 +64,8 @@ and:
     instead of opening a second copy; or copy what matched, its id or its
     resume command. kizuna.search_here keeps to the focused pane's repo.
 To bind a key: ranma.bind("u", function() ranma.emit("kizuna_open") end,
-{ desc = "kizuna", exit = true }), and "kizuna_search" for the search.
+{ desc = "kizuna", exit = true }), "kizuna_find" for the open sessions and
+"kizuna_search" for the past ones.
 
 With agents.ranma's badges on, busy and idle are left to it (its ● and ?)
 and this badge keeps to who the agent is, plus ? for waiting, a state
@@ -105,15 +113,20 @@ It only reads. Nothing is ever typed into an agent's pane: waking an idle agent 
 | `:kizuna` | The picker over every agent: focus its pane, message it, message its lead, copy its id. |
 | `:kizuna-send <id>` | Message one agent; completes the ids. A worker whose lead runs is refused: message the lead, or send from `:kizuna` with `--worker`. |
 | click on the module | The picker. |
+| `:kizuna-find [words]` | Find an open session by what was said in it, or by its title, repository or branch, and go to its pane with enter. Without words it asks for them; an empty answer lists every open session. Also a row of `:kizuna`. |
 | `:kizuna-search [words]` | Search past sessions by what was said in them (`kizuna search`); without words it asks for them. Pick a hit to resume it in a new pane in its folder, focus the agent already running it, or copy what matched, its id or its resume command. Also the last row of `:kizuna`. |
 | `user:kizuna_open` | The event that opens the picker, for a bind of your own. |
+| `user:kizuna_find` | The event that asks for an open session to find. |
 | `user:kizuna_search` | The event that opens the search prompt. |
 
 It binds no key. To give it one, in `init.lua`:
 
 ```lua
 ranma.bind("u", function() ranma.emit("kizuna_open") end, { desc = "kizuna", exit = true })
+ranma.bind("ctrl+f", function() ranma.emit("kizuna_find") end, { desc = "find a session", exit = true })
 ```
+
+A find reads every transcript that grew since the last search first, so it takes a second or two, and longer on a loaded machine.
 
 A message is typed in ranma's prompt and handed to `kizuna send` on its standard input, so no text of it is read as a flag or by a shell.
 

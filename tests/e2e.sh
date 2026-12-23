@@ -180,6 +180,49 @@ T send-keys -t s Enter
 screen_has "RESUMED s-old in proj" "the resumed session, in its folder"
 ok "a past session resumes in a new pane, in its folder"
 
+# Open sessions: :kizuna-find lists only the agents running now, by what was
+# said or by name, and enter goes to the pane. s-live runs in pane 1, and the
+# focus is on the pane the resume above opened.
+palette() { T send-keys -t s C-b ':'; sleep 0.5; T send-keys -t s -l "$1"; T send-keys -t s Enter; }
+focused() { RL 'return ranma.pane().id'; }
+peers "[{$P2,\"state\":\"idle\",\"session\":\"s-live\",\"title\":\"Live one\",\"repo\":\"tea\"},
+ {\"id\":\"pro2/run-3\",\"profile\":\"pro2\",\"provider\":\"claude\",\"state\":\"busy\",\"session\":\"s-none\",\"title\":\"Paneless\",\"repo\":\"tea\"}]"
+sleep 3
+[ "$(focused)" != 1 ] || fail "pane 1 already has the focus"
+palette 'kizuna-find caret'
+screen_has "open sessions · caret · 1 of 2" "the open session that said it"
+screen_has "[caret] here too" "what was said in it"
+screen_lacks "the [caret] moves" "a past session among the open ones" 4
+T send-keys -t s Enter
+screen_lacks "open sessions" "the picker closing"
+[ "$(focused)" = 1 ] || fail "enter did not go to the session's pane, but to $(focused)"
+ok "an open session is found by what was said, and enter goes to its pane"
+
+# By name, without a word of it said; and one with no pane says so.
+echo '{"query":"paneless","read_as":"paneless","searched":3,"total":3,"hits":[]}' > "$WORK/search.json"
+palette 'kizuna-find paneless'
+screen_has "open sessions · paneless · 1 of 2" "a session found by its title"
+T send-keys -t s Enter
+screen_has "pro2/run-3 has no pane in this ranma" "a session without a pane"
+ok "an open session is found by its title, and one without a pane says so"
+
+# No words lists them all; no match says so; a failed search still has names.
+palette 'kizuna-find'
+screen_has "empty: all of them" "the prompt"
+T send-keys -t s Enter
+screen_has "open sessions · 2" "every open session"
+T send-keys -t s Escape
+screen_lacks "open sessions" "the list closing"
+palette 'kizuna-find zzz'
+screen_has 'no open session said "zzz"' "nothing open matches"
+echo 'broken' > "$WORK/search.json"
+palette 'kizuna-find tea'
+screen_has "only names were searched" "a failed search"
+screen_has "open sessions · tea · 2 of 2" "names after a failed search"
+T send-keys -t s Escape
+screen_lacks "open sessions" "the list closing"
+ok "an empty find lists all, a miss says so, a failed search keeps the names"
+
 # Nothing found says so, naming the words.
 echo '{"query":"zzz","read_as":"zzz","searched":3,"total":3,"hits":[]}' > "$WORK/search.json"
 T send-keys -t s C-b ':'
